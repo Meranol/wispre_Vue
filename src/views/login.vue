@@ -1,14 +1,22 @@
 <template>
+  <!-- 背景特效 -->
+  <UnderFireEffect ref="effectRef" />
+
+  <!-- 登录区域 -->
   <div class="login-container">
     <div class="login-box">
       <h2 class="title">
         {{ isLogin ? "系统登录" : "用户注册" }}
       </h2>
 
-      <!-- ================= 登录表单 ================= -->
+      <!-- 登录表单 -->
       <el-form v-if="isLogin" ref="formRef" :model="form" :rules="rules">
         <el-form-item prop="username">
-          <el-input v-model="form.username" placeholder="账号" />
+          <el-input
+            v-model="form.username"
+            placeholder="账号"
+            @focus="triggerEffect"
+          />
         </el-form-item>
 
         <el-form-item prop="password">
@@ -16,6 +24,7 @@
             v-model="form.password"
             type="password"
             placeholder="密码"
+            @focus="triggerEffect"
             @keyup.enter="handleLogin"
           />
         </el-form-item>
@@ -36,7 +45,7 @@
         </div>
       </el-form>
 
-      <!-- ================= 注册表单 ================= -->
+      <!-- 注册表单 -->
       <el-form
         v-else
         ref="registerRef"
@@ -44,7 +53,11 @@
         :rules="registerRules"
       >
         <el-form-item prop="username">
-          <el-input v-model="registerForm.username" placeholder="账号" />
+          <el-input
+            v-model="registerForm.username"
+            placeholder="账号"
+            @focus="triggerEffect"
+          />
         </el-form-item>
 
         <el-form-item prop="password">
@@ -52,6 +65,7 @@
             v-model="registerForm.password"
             type="password"
             placeholder="密码"
+            @focus="triggerEffect"
           />
         </el-form-item>
 
@@ -60,6 +74,7 @@
             v-model="registerForm.confirmPassword"
             type="password"
             placeholder="确认密码"
+            @focus="triggerEffect"
           />
         </el-form-item>
 
@@ -87,14 +102,20 @@ import { reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { Post } from "@/utils/httpUtil";
 import { ElMessage } from "element-plus";
+import UnderFireEffect from "@/components/UnderFireEffect.vue";
 
 const router = useRouter();
-
-/* ================= 通用状态 ================= */
 const loading = ref(false);
 const isLogin = ref(true);
 
-/* ================= 登录 ================= */
+/* 🔥 关键：拿到特效组件实例 */
+const effectRef = ref(null);
+
+const triggerEffect = () => {
+  effectRef.value?.triggerBurst();
+};
+
+/* 登录逻辑 */
 const formRef = ref(null);
 const form = reactive({
   username: "",
@@ -107,37 +128,29 @@ const rules = {
 };
 
 const handleLogin = () => {
-  if (!formRef.value) return;
-
   formRef.value.validate(async (valid) => {
     if (!valid) return;
-
     loading.value = true;
 
     try {
-      // 使用拦截器返回的 res.data
-      const res = await Post("/user/login", form, false, true);
-
-      if (res) {
-        // 登录成功 → 弹提示
-        ElMessage.success("成功登录");
-
-        // 存储 token 和用户名
-        localStorage.setItem("token", res.token);
-        localStorage.setItem("username", res.username);
-
-        // 延迟跳转，保证消息显示
-        setTimeout(() => {
-          router.push("/");
-        }, 300);
-      }
+      const res = await Post("/user/login", form, true, true);
+if (res) {
+  ElMessage.success("成功登录");
+  localStorage.setItem("token", res.token); // 这里要确保 res.token 有值
+  localStorage.setItem("username", res.username);
+  localStorage.setItem("userCode", res.userCode);
+  localStorage.setItem("avatarUrl", res.avatarUrl); // 一定是 res.avatarUrl
+  router.push('/'); // 直接跳转首页
+}
+    } catch (err) {
+      console.error(err);
     } finally {
       loading.value = false;
     }
   });
 };
 
-/* ================= 注册 ================= */
+/* 注册逻辑 */
 const registerRef = ref(null);
 const registerForm = reactive({
   username: "",
@@ -152,8 +165,6 @@ const registerRules = {
 };
 
 const handleRegister = () => {
-  if (!registerRef.value) return;
-
   registerRef.value.validate(async (valid) => {
     if (!valid) return;
 
@@ -166,11 +177,9 @@ const handleRegister = () => {
 
     try {
       const res = await Post("/user/register", registerForm, false, true);
-
       if (res) {
-        // 注册成功 → 弹提示并回到登录页
         ElMessage.success("注册成功，请登录");
-        switchToLogin();
+        isLogin.value = true;
       }
     } finally {
       loading.value = false;
@@ -178,14 +187,8 @@ const handleRegister = () => {
   });
 };
 
-/* ================= 切换 ================= */
-const switchToRegister = () => {
-  isLogin.value = false;
-};
-
-const switchToLogin = () => {
-  isLogin.value = true;
-};
+const switchToRegister = () => (isLogin.value = false);
+const switchToLogin = () => (isLogin.value = true);
 </script>
 
 <style scoped>
@@ -194,24 +197,30 @@ const switchToLogin = () => {
   justify-content: center;
   align-items: center;
   height: 100vh;
-  background: #f0f2f5;
+  background: transparent;
+  position: relative;
+  z-index: 10;
 }
 
 .login-box {
   width: 320px;
   padding: 24px;
-  background: #fff;
-  border-radius: 8px;
-  box-shadow: 0 0 10px rgba(0, 0, 0, 0.1);
+  background: rgba(0, 0, 0, 0.6);
+  border-radius: 10px;
+  backdrop-filter: blur(10px);
+  box-shadow: 0 0 20px rgba(0, 255, 100, 0.4);
+  color: #00ff66;
 }
 
 .title {
   text-align: center;
   margin-bottom: 20px;
+  color: #00ff66;
 }
 
 .login-btn {
   width: 100%;
+  margin-top: 10px;
 }
 
 .register-wrapper {

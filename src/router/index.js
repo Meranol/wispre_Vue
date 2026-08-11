@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import Layout from '@/layout/index.vue'
+import Layout from '@/views/index.vue'
 import Login from '@/views/login.vue'
 
 const routes = [
