@@ -6,7 +6,7 @@
       <div class="sidebar-user">
         <el-avatar :size="36" :src="currentUserAvatar" />
         <span class="sidebar-nickname">{{ currentUserNickname }}</span>
-        <span class="icon-btn" @click="showNotices = true">
+        <span class="icon-btn" @click="openNotices">
           🔔
           <span v-if="totalUnreadNotices > 0" class="notice-badge">{{ totalUnreadNotices }}</span>
         </span>
@@ -55,6 +55,7 @@
           class="friend-item"
           :class="{ active: activeFriend?.id === item.id }"
           @click="selectFriend(item)"
+          @contextmenu.prevent="openFriendMenu($event, item)"
         >
           <div class="avatar-wrapper">
             <el-badge :value="item.unreadCount" :hidden="item.unreadCount === 0">
@@ -162,42 +163,95 @@
     <!-- 通知弹窗 -->
     <el-dialog
       v-model="showNotices"
-      title="通知"
+      title="好友通知"
       width="420px"
       :close-on-click-modal="true"
       center
     >
-      <div v-if="noticeList.length === 0" class="notice-empty">暂无通知</div>
-      <div v-else class="notice-list">
-        <div
-          v-for="item in noticeList"
-          :key="item.id"
-          class="notice-item"
-        >
-          <el-avatar :size="40" :src="item.avatar" />
-          <div class="notice-body">
-            <div class="notice-text">
-              <span class="notice-name">{{ item.name }}</span>
-              {{ item.text }}
-            </div>
-            <div class="notice-actions" v-if="item.type === 'friend'">
-              <el-button size="small" type="success" @click="handleNotice(item, 'accept')">同意</el-button>
-              <el-button size="small" type="danger" @click="handleNotice(item, 'reject')">拒绝</el-button>
-            </div>
-            <div class="notice-actions" v-else-if="item.type === 'group'">
-              <el-button size="small" type="success" @click="handleNotice(item, 'accept')">同意</el-button>
-              <el-button size="small" type="danger" @click="handleNotice(item, 'reject')">拒绝</el-button>
+      <el-tabs v-model="noticeTab" stretch>
+        <!-- 好友申请 -->
+        <el-tab-pane label="好友申请" name="requests">
+          <div v-if="noticeList.length === 0" class="notice-empty">暂无通知</div>
+          <div v-else class="notice-list">
+            <div
+              v-for="item in noticeList"
+              :key="item.id"
+              class="notice-item"
+            >
+              <el-avatar :size="40" :src="item.avatar" />
+              <div class="notice-body">
+                <div class="notice-text">
+                  <span class="notice-name">{{ item.name }}</span>
+                  {{ item.text }}
+                </div>
+                <div class="notice-actions" v-if="item.status === 0">
+                  <el-button size="small" type="success" @click="handleNotice(item, 'accept')">同意</el-button>
+                  <el-button size="small" type="danger" @click="handleNotice(item, 'reject')">拒绝</el-button>
+                </div>
+                <div v-else class="notice-status">{{ item.status === 1 ? '已同意' : '已拒绝' }}</div>
+              </div>
             </div>
           </div>
-        </div>
-      </div>
+        </el-tab-pane>
+
+        <!-- 添加好友 -->
+        <el-tab-pane label="添加好友" name="add">
+          <div class="add-friend-form">
+            <el-input
+              v-model="addFriendForm.toUserCode"
+              placeholder="对方用户编号"
+              clearable
+            />
+            <el-input
+              v-model="addFriendForm.remark"
+              placeholder="验证信息"
+              clearable
+            />
+
+            <!-- 查询到的用户信息 -->
+            <div v-if="searchingUser" class="user-search-loading">查询中...</div>
+            <div v-else-if="searchedUser" class="user-search-card">
+              <el-avatar
+                :size="48"
+                :src="searchedUser.avatarUrl
+                  ? `http://localhost:8089${searchedUser.avatarUrl}`
+                  : 'http://localhost:8089/uploads/images/default.jpg'"
+              />
+              <div class="user-search-info">
+                <div class="user-search-nickname">
+                  {{ searchedUser.nickname || searchedUser.username }}
+                </div>
+                <div class="user-search-meta">编号：{{ searchedUser.publicId }}</div>
+                <div class="user-search-meta" v-if="searchedUser.email">邮箱：{{ searchedUser.email }}</div>
+              </div>
+            </div>
+
+            <el-button
+              type="primary"
+              :loading="sendingFriendRequest"
+              @click="sendFriendRequest"
+            >发送申请</el-button>
+          </div>
+        </el-tab-pane>
+      </el-tabs>
     </el-dialog>
+
+    <!-- 好友右键菜单 -->
+    <div
+      v-if="friendMenu.visible"
+      class="friend-context-menu"
+      :style="{ left: friendMenu.x + 'px', top: friendMenu.y + 'px' }"
+      @click.stop
+    >
+      <div class="context-menu-item danger" @click="deleteFriend">删除好友</div>
+    </div>
   </el-container>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, nextTick } from "vue";
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from "vue";
 import { Post } from "@/utils/httpUtil";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { useRouter } from "vue-router";
 
 const router = useRouter();
@@ -230,7 +284,7 @@ const groupList = ref([]); // 群聊列表
 const activeFriend = ref(null);
 const activeGroup = ref(null);
 const searchText = ref("");
-const currentUserNickname = localStorage.getItem("userName") || "我";
+const currentUserNickname = localStorage.getItem("username") || "我";
 
 const messageList = ref([]);
 const messageScrollbarRef = ref(null);
@@ -242,38 +296,112 @@ const inputText = ref("");
 
 /* ================= 通知 ================= */
 const showNotices = ref(false);
-const noticeList = ref([
-  {
-    id: 1,
-    type: 'friend',
-    name: '张三',
-    avatar: 'http://localhost:8089/uploads/images/default.jpg',
-    text: '请求添加你为好友',
-  },
-  {
-    id: 2,
-    type: 'group',
-    name: '技术交流群',
-    avatar: 'http://localhost:8089/uploads/images/default.jpg',
-    text: '邀请你加入群聊',
-  },
-]);
-const totalUnreadNotices = computed(() => noticeList.value.length);
+const noticeList = ref([]);
+const totalUnreadNotices = computed(() => noticeList.value.filter((n) => n.status === 0).length);
+const noticeTab = ref('requests'); // 'requests' | 'add'
+const addFriendForm = ref({ toUserCode: '', remark: '' });
+const sendingFriendRequest = ref(false);
+const searchedUser = ref(null);
+const searchingUser = ref(false);
+let searchTimer = null;
 
-function handleNotice(item, action) {
-  if (action === 'accept') {
-    // TODO: 调用同意接口
-    console.log('同意', item);
-  } else {
-    // TODO: 调用拒绝接口
-    console.log('拒绝', item);
+/* 加载好友申请列表（展示别人发给我的全部申请：待处理 + 已处理） */
+async function loadFriendRequestList() {
+  try {
+    const res = await Post("/friend/selectlist/list", {}, true, true);
+    const list = Array.isArray(res) ? res : res.data;
+    noticeList.value = list
+      .filter((item) => item.toUserCode === currentUserCode)
+      .map((item) => ({
+        id: item.id,
+        type: 'friend',
+        fromUserCode: item.fromUserCode,
+        name: item.fromUserCode,
+        avatar: 'http://localhost:8089/uploads/images/default.jpg',
+        text: item.remark ? `请求添加你为好友：${item.remark}` : '请求添加你为好友',
+        status: item.status,
+      }))
+      .sort((a, b) => a.status - b.status || b.id - a.id);
+  } catch (e) {
+    // 错误已由拦截器提示
   }
-  noticeList.value = noticeList.value.filter(n => n.id !== item.id);
 }
+
+/* 打开通知弹窗前刷新申请列表 */
+async function openNotices() {
+  noticeTab.value = 'requests';
+  await loadFriendRequestList();
+  showNotices.value = true;
+}
+
+/* 处理好友申请：同意 / 拒绝 */
+async function handleNotice(item, action) {
+  const status = action === 'accept' ? '1' : '2';
+  try {
+    await Post('/friend/request/process', {
+      fromUserCode: item.fromUserCode,
+      status,
+    }, true, true);
+
+    ElMessage.success(action === 'accept' ? '已同意好友申请' : '已拒绝好友申请');
+    const target = noticeList.value.find((n) => n.id === item.id);
+    if (target) target.status = Number(status);
+
+    // 同意后好友列表会新增该好友，重新加载
+    if (action === 'accept') {
+      await loadFriendList();
+    }
+  } catch (e) {
+    // 错误已由拦截器提示
+  }
+}
+
+/* 发送好友申请 */
+async function sendFriendRequest() {
+  const toUserCode = addFriendForm.value.toUserCode.trim();
+  const remark = addFriendForm.value.remark.trim();
+  if (!toUserCode) {
+    ElMessage.warning('请输入对方用户编号');
+    return;
+  }
+  sendingFriendRequest.value = true;
+  try {
+    await Post('/FriendRequest/send', { toUserCode, remark }, true, true);
+    ElMessage.success('好友申请已发送');
+    addFriendForm.value = { toUserCode: '', remark: '' };
+  } catch (e) {
+    // 错误已由拦截器提示
+  } finally {
+    sendingFriendRequest.value = false;
+  }
+}
+
+/* 输入好友编号后停顿 1 秒，查询对方基本信息 */
+watch(
+  () => addFriendForm.value.toUserCode,
+  (val) => {
+    clearTimeout(searchTimer);
+    searchedUser.value = null;
+    const code = (val || '').trim();
+    if (!code) return;
+    searchTimer = setTimeout(async () => {
+      searchingUser.value = true;
+      try {
+        const res = await Post('/user/info', { publicId: code }, true, true);
+        searchedUser.value = res || null;
+      } catch (e) {
+        searchedUser.value = null;
+      } finally {
+        searchingUser.value = false;
+      }
+    }, 1000);
+  }
+);
 
 let onlineWs = null;
 let chatWs = null;
 let chatReady = false;
+let pendingMessage = null; // 最近一条“乐观发送”的消息 { id, prevLatestMsg }，失败时撤回
 
 /* ================= 退出 ================= */
 function logout() {
@@ -449,7 +577,24 @@ const connectChatSocket = () => {
   };
 
   chatWs.onmessage = (event) => {
-    const data = JSON.parse(event.data);
+    let data;
+    try {
+      data = JSON.parse(event.data);
+    } catch (e) {
+      // 后端返回的非 JSON 文本（如 "消息格式错误" / "消息内容不合法"）
+      if (typeof event.data === 'string' && event.data) {
+        ElMessage.error(event.data);
+      }
+      return;
+    }
+
+    // 错误消息：拉黑/删除/登录过期/用户不存在等，后端统一用 { error: "..." } 返回
+    if (data.error) {
+      removeLastPendingMessage();
+      ElMessage.error(data.error);
+      return;
+    }
+
     const friend = friendList.value.find(f => f.id === data.from);
     if (!friend) return;
 
@@ -479,19 +624,33 @@ function sendMessage() {
   if (!chatWs || chatWs.readyState !== WebSocket.OPEN) return;
 
   const content = inputText.value;
+  const tempId = Date.now();
   chatWs.send(JSON.stringify({ to: activeFriend.value.id, msg: content }));
 
   insertMessagesWithWechatTime([{
-    id: Date.now(),
+    id: tempId,
     sender: currentUserCode,
     content,
     revoked: 0,
     createTime: new Date().toISOString(),
   }]);
+  pendingMessage = { id: tempId, prevLatestMsg: activeFriend.value.latestMsg };
 
   activeFriend.value.latestMsg = content;
   inputText.value = "";
   scrollToBottom();
+}
+
+/* 发送失败（如拉黑/删除）时，撤回那条乐观插入的消息并还原侧边栏预览 */
+function removeLastPendingMessage() {
+  if (!pendingMessage) return;
+  messageList.value = messageList.value.filter(
+    (m) => m.uniqueKey !== "msg_" + pendingMessage.id
+  );
+  if (activeFriend.value) {
+    activeFriend.value.latestMsg = pendingMessage.prevLatestMsg;
+  }
+  pendingMessage = null;
 }
 
 /* ================= 滚动到底 ================= */
@@ -509,6 +668,45 @@ async function selectFriend(friend) {
   noMoreHistory.value = false;
   friend.unreadCount = 0;
   await loadChatHistory();
+}
+
+/* ================= 删除好友 ================= */
+const friendMenu = ref({ visible: false, x: 0, y: 0, friend: null });
+
+function openFriendMenu(e, friend) {
+  friendMenu.value = { visible: true, x: e.clientX, y: e.clientY, friend };
+}
+
+function closeFriendMenu() {
+  friendMenu.value.visible = false;
+}
+
+async function deleteFriend() {
+  const friend = friendMenu.value.friend;
+  closeFriendMenu();
+  if (!friend) return;
+
+  try {
+    await ElMessageBox.confirm(
+      `确定删除好友「${friend.nickname}」吗？`,
+      '删除好友',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' }
+    );
+  } catch (e) {
+    return; // 用户取消
+  }
+
+  try {
+    await Post('/friend/delete', { friendCode: friend.id }, true, true);
+    ElMessage.success('已删除好友');
+    if (activeFriend.value && activeFriend.value.id === friend.id) {
+      activeFriend.value = null;
+      messageList.value = [];
+    }
+    friendList.value = friendList.value.filter(f => f.id !== friend.id);
+  } catch (e) {
+    // 错误已由拦截器提示
+  }
 }
 
 /* ================= 搜索 ================= */
@@ -531,15 +729,19 @@ function selectGroup(group) {
 /* ================= 生命周期 ================= */
 onMounted(async () => {
   window.addEventListener('resize', onResize);
+  document.addEventListener('click', closeFriendMenu);
   await loadFriendList();
+  await loadFriendRequestList();
   connectOnlineSocket();
   connectChatSocket();
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onResize);
+  document.removeEventListener('click', closeFriendMenu);
   if (onlineWs) onlineWs.close();
   if (chatWs) chatWs.close();
+  clearTimeout(searchTimer);
 });
 </script>
 
@@ -609,13 +811,19 @@ onBeforeUnmount(() => {
 }
 .notice-item {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 12px;
-  padding: 12px 0;
+  gap: 8px;
+  padding: 16px 0;
   border-bottom: 1px solid #f0f0f0;
+  text-align: center;
 }
 .notice-item:last-child { border-bottom: none; }
-.notice-body { flex: 1; }
+.notice-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
 .notice-text {
   font-size: 14px;
   margin-bottom: 8px;
@@ -627,6 +835,42 @@ onBeforeUnmount(() => {
 .notice-actions {
   display: flex;
   gap: 8px;
+  justify-content: center;
+}
+.notice-status {
+  font-size: 13px;
+  color: #999;
+}
+.add-friend-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 8px 0;
+}
+.user-search-loading {
+  text-align: center;
+  font-size: 13px;
+  color: #999;
+  padding: 8px 0;
+}
+.user-search-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  background: #f7f7f7;
+  border-radius: 8px;
+}
+.user-search-info { flex: 1; overflow: hidden; }
+.user-search-nickname {
+  font-size: 15px;
+  font-weight: 600;
+  color: #333;
+}
+.user-search-meta {
+  font-size: 12px;
+  color: #999;
+  margin-top: 2px;
 }
 
 /* 设置弹出菜单 */
@@ -780,6 +1024,24 @@ onBeforeUnmount(() => {
   border: 2px solid white;
 }
 .online-dot.online { background: green; }
+
+.friend-context-menu {
+  position: fixed;
+  z-index: 3000;
+  min-width: 120px;
+  background: #fff;
+  border: 1px solid #e0e0e0;
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+  padding: 4px 0;
+}
+.context-menu-item {
+  padding: 8px 16px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.context-menu-item:hover { background: #f5f5f5; }
+.context-menu-item.danger { color: #e74c3c; }
 
 /* 侧边栏收起时的信息隐藏 */
 .sidebar .info { overflow: hidden; }
